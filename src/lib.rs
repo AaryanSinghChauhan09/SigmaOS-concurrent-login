@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! SigmaOS-concurrent-login: concurrent login component model.
 //!
 //! Real implementation: logins, events, validation, deterministic storage.
