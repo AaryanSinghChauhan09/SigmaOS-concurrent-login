@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-concurrent-login — simultaneous session audit.
 //!
 //! Detects multiple concurrent graphical/SSH sessions per user,
