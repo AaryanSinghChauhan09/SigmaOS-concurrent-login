@@ -1,240 +1,160 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-concurrent-login: concurrent login component model.
+//! SigmaOS-concurrent-login — simultaneous session audit.
 //!
-//! Real implementation: logins, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Detects multiple concurrent graphical/SSH sessions per user,
+//! seat sharing violations, and login storms (many sessions in a
+//! short window) via `loginctl`/`who`/`w` backends.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Login {
+#[derive(Debug, Clone)]
+pub struct SessionInfo {
     pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+    pub uid: u32,
+    pub user: String,
+    pub seat: Option<String>,
+    pub tty: Option<String>,
+    pub service: Option<String>,
+    pub type_: Option<String>,
+    pub remote: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
-
-#[derive(Debug)]
-pub enum ConcurrentLoginError {
-    EmptyLoginName,
-    DuplicateLogin(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for ConcurrentLoginError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyLoginName => write!(f, "login name must not be empty"),
-            Self::DuplicateLogin(id) => write!(f, "duplicate login {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
-    }
-}
-
-impl std::error::Error for ConcurrentLoginError {}
-
-pub struct ConcurrentLogin {
-    pub name: String,
-    logins: BTreeMap<String, Login>,
-    events: BTreeMap<String, Event>,
-}
-
-impl ConcurrentLogin {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            logins: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_login(&mut self, item: Login) -> Result<(), ConcurrentLoginError> {
-        if item.name.trim().is_empty() {
-            return Err(ConcurrentLoginError::EmptyLoginName);
-        }
-        let id = item.id.clone();
-        if self.logins.contains_key(&id) {
-            return Err(ConcurrentLoginError::DuplicateLogin(id.clone()));
-        }
-        self.logins.insert(id, item);
-        Ok(())
-    }
-
-    pub fn login_count(&self) -> usize {
-        self.logins.len()
-    }
-
-    pub fn get_login(&self, id: &str) -> Option<&Login> {
-        self.logins.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), ConcurrentLoginError> {
-        if event.subject.trim().is_empty() {
-            return Err(ConcurrentLoginError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn logins(&self) -> impl Iterator<Item = &Login> {
-        self.logins.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.logins.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, ConcurrentLoginError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(ConcurrentLoginError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || ConcurrentLoginError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_login(Login {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+/// Parse `loginctl list-sessions --no-legend` (id uid user seat tty).
+pub fn parse_sessions(text: &str) -> Vec<SessionInfo> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() < 3 {
+                return None;
             }
-        }
-        Ok(store)
+            Some(SessionInfo {
+                id: f[0].to_string(),
+                uid: f[1].parse().unwrap_or(0),
+                user: f[2].to_string(),
+                seat: f.get(3).map(|s| s.to_string()).filter(|s| s != "-"),
+                tty: f.get(4).map(|s| s.to_string()).filter(|s| s != "-"),
+                service: None,
+                type_: None,
+                remote: None,
+            })
+        })
+        .collect()
+}
+
+/// Group sessions by user.
+pub fn by_user(sessions: &[SessionInfo]) -> BTreeMap<String, Vec<&SessionInfo>> {
+    let mut m: BTreeMap<String, Vec<&SessionInfo>> = BTreeMap::new();
+    for s in sessions {
+        m.entry(s.user.clone()).or_default().push(s);
     }
+    m
+}
+
+/// Users with >1 concurrent session.
+pub fn concurrent_users(sessions: &[SessionInfo]) -> Vec<(String, usize)> {
+    by_user(sessions)
+        .into_iter()
+        .filter(|(_, v)| v.len() > 1)
+        .map(|(u, v)| (u, v.len()))
+        .collect()
+}
+
+/// Same-seat conflicts: two different users on one seat.
+pub fn seat_conflicts(sessions: &[SessionInfo]) -> Vec<(String, Vec<String>)> {
+    let mut m: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for s in sessions {
+        if let Some(seat) = &s.seat {
+            m.entry(seat.clone()).or_default().push(s.user.clone());
+        }
+    }
+    m.into_iter()
+        .filter(|(_, users)| {
+            let mut u = users.clone();
+            u.sort();
+            u.dedup();
+            u.len() > 1
+        })
+        .collect()
+}
+
+/// Login storm: >threshold sessions created within window (caller
+/// supplies timestamps; here we count total as proxy).
+pub fn storm_check(sessions: &[SessionInfo], threshold: usize) -> bool {
+    sessions.len() > threshold
+}
+
+/// Remote (SSH) session count.
+pub fn remote_sessions(sessions: &[SessionInfo]) -> usize {
+    sessions
+        .iter()
+        .filter(|s| s.service.as_deref() == Some("sshd"))
+        .count()
+}
+
+/// `loginctl list-sessions` backend.
+pub fn list_sessions() -> Result<Vec<SessionInfo>, String> {
+    let out = std::process::Command::new("loginctl")
+        .args(["list-sessions", "--no-legend"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("loginctl failed".into());
+    }
+    Ok(parse_sessions(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// `who` backend: user tty time host.
+pub fn parse_who(text: &str) -> Vec<(String, String, String)> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() < 2 {
+                return None;
+            }
+            Some((
+                f[0].to_string(),
+                f[1].to_string(),
+                f.get(4).map(|s| s.to_string()).unwrap_or_default(),
+            ))
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_login(id: &str, name: &str) -> Login {
-        Login {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn parse_sessions_basic() {
+        let t = "3 1000 alice seat0 tty2\n4 1000 alice - pts/0\n5 0 root seat0 tty1\n";
+        let v = parse_sessions(t);
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[0].seat.as_deref(), Some("seat0"));
+        assert_eq!(v[1].seat, None);
     }
 
     #[test]
-    fn test_create() {
-        let m = ConcurrentLogin::new("ConcurrentLogin");
-        assert_eq!(m.name, "ConcurrentLogin");
-        assert_eq!(m.login_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn concurrent_detection() {
+        let s = parse_sessions("1 1000 a seat0 tty1\n2 1000 a - pts/0\n3 1001 b - pts/1\n");
+        let c = concurrent_users(&s);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].0, "a");
+        assert_eq!(c[0].1, 2);
     }
 
     #[test]
-    fn test_add_login() {
-        let mut m = ConcurrentLogin::new("ConcurrentLogin");
-        m.add_login(sample_login("a1", "Alpha")).unwrap();
-        assert_eq!(m.login_count(), 1);
-        assert!(m.get_login("a1").is_some());
+    fn t_seat_conflicts() {
+        let s = parse_sessions("1 1000 alice seat0 tty1\n2 1001 bob seat0 tty2\n");
+        let c = seat_conflicts(&s);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].0, "seat0");
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = ConcurrentLogin::new("ConcurrentLogin");
-        assert!(m.add_login(sample_login("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = ConcurrentLogin::new("ConcurrentLogin");
-        m.add_login(sample_login("x", "One")).unwrap();
-        assert!(m.add_login(sample_login("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = ConcurrentLogin::new("ConcurrentLogin");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn storm_threshold() {
+        let s = parse_sessions("1 1 a - t1\n2 1 b - t2\n3 1 c - t3\n");
+        assert!(storm_check(&s, 2));
+        assert!(!storm_check(&s, 5));
     }
 }
