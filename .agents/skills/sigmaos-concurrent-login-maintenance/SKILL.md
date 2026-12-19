@@ -1,6 +1,6 @@
 ---
 name: sigmaos-concurrent-login-maintenance
-description: Maintain SigmaOS-concurrent-login (system): concurrent login
+description: "Maintain SigmaOS-concurrent-login (system): concurrent login"
 ---
 
 # SigmaOS-concurrent-login Maintenance & Parity Skill
