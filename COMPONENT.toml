@@ -7,7 +7,7 @@ description = "concurrent login"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-concurrent-login"]
 depends_on = []
 
 [maturity]
