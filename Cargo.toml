@@ -3,7 +3,7 @@ name = "SigmaOS-concurrent-login"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS concurrent-login component - user_management"
+description = "concurrent login"
 
 [lib]
 name = "concurrent_login"
