@@ -4,7 +4,7 @@ concurrent login
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-concurrent-login`
 - **Maturity:** Implemented
 - **Language:** rust
 
